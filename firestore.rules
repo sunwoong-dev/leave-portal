@@ -1,0 +1,38 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function profile() {
+      return get(/databases/$(database)/documents/leave_portal_users/$(request.auth.uid)).data;
+    }
+    function active() {
+      return request.auth != null && exists(/databases/$(database)/documents/leave_portal_users/$(request.auth.uid))
+        && !("resignationDate" in profile()) && profile().get("disabled", false) == false
+        && request.auth.token.auth_time >= profile().get("sessionAfter", 0);
+    }
+    function ownOrManager() {
+      return active() && (profile().get("isManager",false) == true || resource.data.userId == request.auth.uid);
+    }
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+    // Profile reads and ledger writes are server-only.
+    match /leave_portal_users/{id} {
+      allow update: if active() && id == request.auth.uid && changedOnly(["signatureImage","fcmToken"])
+        && request.resource.data.get("fcmToken","") is string
+        && request.resource.data.get("signatureImage","") is string;
+    }
+    match /leave_portal_requests/{id} { allow read: if ownOrManager(); }
+    match /leave_portal_grants/{id} { allow read: if ownOrManager(); }
+    match /leave_portal_holidays/{id} { allow read: if active(); }
+    match /leave_portal_meta/calendar { allow get: if active(); }
+    match /leave_portal_notifications/{id} {
+      allow read: if active() && resource.data.userId == request.auth.uid;
+      allow update: if active() && resource.data.userId == request.auth.uid
+        && changedOnly(["read"]) && request.resource.data.read == true;
+    }
+    match /leave_portal_notification_logs/{id} {
+      allow update: if active() && resource.data.toUserId == request.auth.uid
+        && changedOnly(["receivedAt","receivedVia","deliveryLatencyMs"]);
+    }
+  }
+}
